@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/ganchdev/holidays/compare/v0.6.1...v0.7.0) (2026-12-17)
+
+
+### Features
+
+* add Helm chart for node01 ([#111](https://github.com/ganchdev/holidays/issues/111)) ([156ddf0](https://github.com/ganchdev/holidays/commit/156ddf02f83335a20fcc0f13fecaa4339beee673))
+
 ## [0.6.1](https://github.com/ganchdev/holidays/compare/v0.6.0...v0.6.1) (2026-04-20)
 
 
