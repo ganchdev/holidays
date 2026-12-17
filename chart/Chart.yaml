@@ -1,0 +1,13 @@
+apiVersion: v2
+name: holidays
+description: holidays (Rails 8 + SQLite booking calendar) for the node01 k3s cluster
+type: application
+
+# Version of the CHART itself. Bump it whenever anything under chart/ changes.
+version: 0.1.0
+
+# Version of the APP this chart deploys. The image tag defaults to this value
+# (see image.tag in values.yaml), so it must be a real, immutable tag that CI
+# has pushed to ghcr.io/ganchdev/holidays: release-please versions without a
+# leading "v", e.g. "0.6.1". Never "stable".
+appVersion: "0.6.1"
