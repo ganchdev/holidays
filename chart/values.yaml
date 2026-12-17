@@ -1,0 +1,177 @@
+# Default values for the holidays chart.
+#
+# Every key is tagged with who owns it:
+#   [chart]  = a fact about holidays itself. Lives here, rarely overridden.
+#   [node01] = a fact about the cluster it runs on. The default below is a
+#              sensible placeholder; the real value is set by the Flux
+#              HelmRelease values in the node01 repo.
+# See CHART.md for the full explanation.
+
+# ---------------------------------------------------------------------------
+# Container image
+# ---------------------------------------------------------------------------
+image:
+  # [chart] Where CI pushes holidays images (.github/workflows/ci.yml).
+  repository: ghcr.io/ganchdev/holidays
+  # [node01] Image tag to run. Empty = use .Chart.AppVersion from Chart.yaml.
+  # Always an immutable version like "0.6.1", never "stable", so a
+  # deploy is reproducible and rolling back means changing a single value.
+  tag: ""
+  # [chart] Only pull when the tag isn't on the node yet. Safe because tags are immutable.
+  pullPolicy: IfNotPresent
+
+# ---------------------------------------------------------------------------
+# Long-running processes: one Deployment per entry
+# ---------------------------------------------------------------------------
+# A map (not a list) so deployment.yaml can `range` over it and so node01
+# can override a single field, e.g. `processes.web.replicas: 0`.
+# The map key becomes the Deployment name suffix and the
+# app.kubernetes.io/component label (holidays-web, ...).
+#
+# Today there is only `web`: Solid Queue runs inside Puma
+# (SOLID_QUEUE_IN_PUMA, see env below). To split jobs out later, add e.g.
+#   worker: { command: ["./bin/jobs"], replicas: 1, resources: {...} }
+# and remove SOLID_QUEUE_IN_PUMA from env, or two supervisors would run.
+#
+# `command` is rendered into the container's `args`, NOT its `command`.
+# In Kubernetes, `command` replaces the image ENTRYPOINT and `args` replaces
+# CMD. Using `args` keeps the image's /rails/bin/docker-entrypoint in front
+# (it enables jemalloc). The entrypoint only runs db:prepare for
+# `./bin/rails server`, so with puma below it just execs the command;
+# migrations are the migrate Job's job.
+#
+# Per-process keys: command (required), replicas (0 is allowed: the
+# Deployment exists but runs no pods), port (optional: only then a
+# containerPort, Service and Ingress), strategy (optional: RollingUpdate
+# or Recreate), resources (optional), probes (optional, see web).
+#
+# resources: `requests` is what the scheduler reserves for the pod;
+# `limits.memory` is the ceiling: above it the container is OOM-killed and
+# restarted. No CPU limit on purpose: Ruby handles CPU throttling badly, and
+# on a single node a short CPU burst hurts nobody. The numbers are first
+# guesses: tune them with `kubectl top pods -n holidays` after a few days.
+processes:
+  # [chart] Puma web server, with the Solid Queue supervisor as a Puma plugin.
+  # Puma directly, not the image's default `./bin/thrust ./bin/rails server`:
+  # Traefik already terminates TLS and compresses, and Thruster's port 80
+  # would need root (the image runs as uid 1000).
+  web:
+    command: ["bundle", "exec", "puma", "-C", "config/puma.rb"]
+    replicas: 1
+    # Puma listens on $PORT, default 3000 (config/puma.rb).
+    port: 3000
+    # More than a plain web pod: the Solid Queue plugin forks a supervisor,
+    # a worker and a dispatcher next to Puma.
+    resources:
+      requests: { cpu: 100m, memory: 384Mi }
+      limits: { memory: 768Mi }
+    # Health checks against Rails' built-in GET /up (config/routes.rb).
+    # /up returns 200 once the app has booted; it doesn't touch the DB.
+    # force_ssl is on, but assume_ssl is too (production.rb), so a plain
+    # HTTP probe gets 200, not a redirect to https.
+    # Any of the three may be omitted. Each is a plain Kubernetes probe spec.
+    probes:
+      # Gives a slow boot up to 30 × 5s = 150s. Readiness and liveness
+      # only start once this has succeeded.
+      startupProbe:
+        httpGet: { path: /up, port: http }
+        periodSeconds: 5
+        failureThreshold: 30
+      # Not ready → removed from the Service: no traffic, but not restarted.
+      # Also gates rolling updates: the old pod stays until the new one is ready.
+      readinessProbe:
+        httpGet: { path: /up, port: http }
+        periodSeconds: 10
+        timeoutSeconds: 3
+        failureThreshold: 3
+      # Failing for ~1 minute → the container is restarted.
+      livenessProbe:
+        httpGet: { path: /up, port: http }
+        periodSeconds: 20
+        timeoutSeconds: 5
+        failureThreshold: 3
+
+# ---------------------------------------------------------------------------
+# Database migrations (Helm hook Job, runs before every install and upgrade)
+# ---------------------------------------------------------------------------
+migrate:
+  # [chart] Run the migration Job at all.
+  enabled: true
+  # [chart] `db:prepare` creates any missing database (primary, cache, queue,
+  # cable), loads its schema, and runs pending migrations on all four.
+  # NOTE: on a brand-new primary DB, db:prepare also runs db/seeds.rb, which
+  # creates an AuthorizedUser from AUTHORIZED_USER_EMAIL (see CHART.md).
+  command: ["./bin/rails", "db:prepare"]
+  # [chart] Give up on a failing migration after this many retries.
+  backoffLimit: 1
+  # [chart] Same idea as processes.*.resources.
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 512Mi }
+
+# ---------------------------------------------------------------------------
+# Environment
+# ---------------------------------------------------------------------------
+# [chart] Non-secret env vars shared by every process and the migrate Job.
+# Rendered into a ConfigMap and loaded with envFrom.
+# APP_HOST is NOT listed here: the chart builds it from ingress.host
+# (https://<host>, the form OmniAuth.config.full_host expects) so the
+# hostname is set in one place only.
+env:
+  RAILS_ENV: production
+  RAILS_LOG_LEVEL: info
+  # Run the Solid Queue supervisor inside Puma (config/puma.rb checks only
+  # that it is set). Remove it if a separate worker process is added.
+  SOLID_QUEUE_IN_PUMA: "true"
+  # Fraction of requests Sentry traces (config/initializers/sentry.rb).
+  SENTRY_TRACES_SAMPLE_RATE: "0.1"
+
+# [node01] Name of an existing Secret in the holidays namespace, loaded with
+# envFrom. The chart never creates it and never contains secret values.
+# Expected keys: SECRET_KEY_BASE, AUTHORIZED_USER_EMAIL, GOOGLE_CLIENT_ID,
+# GOOGLE_CLIENT_SECRET, SENTRY_DSN. Create it by hand before the first install.
+existingSecret: holidays-secrets
+
+# ---------------------------------------------------------------------------
+# Storage: one volume for all SQLite databases + Active Storage uploads
+# ---------------------------------------------------------------------------
+persistence:
+  # [chart] Where Rails expects storage/ (config/database.yml, config/storage.yml).
+  mountPath: /rails/storage
+  # [node01] Volume size. local-path does not enforce it, but keep it honest.
+  size: 5Gi
+  # [node01] StorageClass. "" = the cluster default (local-path on node01).
+  storageClass: ""
+  # [chart] One node mounts it read-write. Every holidays pod runs on node01,
+  # so all of them can share it. This would NOT work on a multi-node cluster.
+  accessMode: ReadWriteOnce
+
+# ---------------------------------------------------------------------------
+# Pod security
+# ---------------------------------------------------------------------------
+# [chart] The image runs as user/group 1000 (`rails`, see Dockerfile).
+# Stating it here makes that explicit. fsGroup is ignored by local-path
+# volumes; see CHART.md, open questions, on file ownership.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+
+# ---------------------------------------------------------------------------
+# Ingress (web only)
+# ---------------------------------------------------------------------------
+ingress:
+  # [chart] Expose the web process outside the cluster.
+  enabled: true
+  # [chart] k3s ships Traefik as its ingress controller.
+  className: traefik
+  # [node01] Public hostname. Also used to build APP_HOST (https://<host>).
+  # Deliberately empty: this repo is public, so the real hostname lives only in
+  # node01 (private repo), which MUST set it. Rendering fails if it's empty.
+  host: ""
+  # [node01] cert-manager ClusterIssuer: letsencrypt-prod or letsencrypt-staging.
+  clusterIssuer: letsencrypt-prod
+  # [chart] Name of the Secret cert-manager writes the TLS certificate into.
+  # Empty = "<release name>-tls".
+  tlsSecretName: ""
