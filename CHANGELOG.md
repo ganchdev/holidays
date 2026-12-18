@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/ganchdev/holidays/compare/v0.7.0...v0.7.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* add libyaml-dev to Docker build stage ([#113](https://github.com/ganchdev/holidays/issues/113)) ([45099c8](https://github.com/ganchdev/holidays/commit/45099c89b89f63351019fb0d488c59b57991a6db))
+
 ## [0.7.0](https://github.com/ganchdev/holidays/compare/v0.6.1...v0.7.0) (2026-12-17)
 
 
